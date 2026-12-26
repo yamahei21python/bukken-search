@@ -65,7 +65,14 @@ jobs:
       - name: Install deps
         run: pip install -r requirements.txt
 
-      # bukken.db は main に追跡済み。checkout で前回分が復元される。
+      # bukken.db は100MB超でgit push不可のため Release asset (data-latest) で管理
+      - name: Restore DB from release
+        run: |
+          gh release download data-latest --pattern bukken.db --dir . --clobber \
+            || echo "No previous DB release (first run)"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Show current DB
         run: |
           ls -la bukken.db || echo "no db yet"
@@ -111,13 +118,21 @@ jobs:
           python3 build_site.py
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          export GIT_INDEX_FILE=$(mktemp)
-          git add site/index.html site/data.json
+          # 空のindexファイル(GIT_INDEX_FILE=$(mktemp))は git が壊れたindexとみなすため
+          # 存在しないパスを指定し read-tree --empty で初期化する。
+          # gh-pages ブランチ直下に index.html / data.json を置く（Pages/Vercel の root 配信）。
+          html_blob=$(git hash-object -w site/index.html)
+          json_blob=$(git hash-object -w site/data.json)
+          INDEX_DIR=$(mktemp -d)
+          export GIT_INDEX_FILE="$INDEX_DIR/index"
+          git read-tree --empty
+          git update-index --add --cacheinfo 100644,"$html_blob",index.html
+          git update-index --add --cacheinfo 100644,"$json_blob",data.json
           tree=$(git write-tree)
           commit=$(git commit-tree "$tree" \
             -m "site: $(date -u +%Y-%m-%dT%H:%M:%SZ)")
           git push --force origin "$commit:refs/heads/gh-pages"
-          rm -f "$GIT_INDEX_FILE"
+          rm -rf "$INDEX_DIR"
 
       # Vercel へも自動デプロイ (VERCEL_TOKEN を設定した場合のみ)。
       # orgId/projectId は機密ではないため直書き (site/.vercel と同じ値)。
@@ -138,19 +153,15 @@ jobs:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
         run: python3 notify.py
 
-      - name: Commit DB
+      - name: Upload DB to release
         if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add bukken.db
-          if git diff --cached --quiet; then
-            echo "no db changes"
-          else
-            git commit -m "scrape: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            git fetch origin "$GITHUB_REF_NAME"
-            git rebase "origin/$GITHUB_REF_NAME"
-            git push origin "HEAD:$GITHUB_REF_NAME"
+          if [ -f bukken.db ]; then
+            gh release view data-latest >/dev/null 2>&1 || \
+              gh release create data-latest --title "Data latest" --notes "bukken.db daily snapshot"
+            gh release upload data-latest bukken.db --clobber
           fi
 
       - name: Upload artifact

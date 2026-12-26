@@ -4,6 +4,8 @@ __pycache__/
 *.db-wal
 *.db-shm
 bukken_backup.db
+# DBはRelease asset(data-latest)で管理（100MB超でgit push不可）
+bukken.db
 rank_out.txt
 .DS_Store
 bukken.local-*.bak
